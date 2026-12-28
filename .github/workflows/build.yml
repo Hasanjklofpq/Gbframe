@@ -77,15 +77,15 @@ jobs:
           }
           static void say(char const* text) { Notification::create(text)->show(); }
 
-          static std::vector<Input> base;
+          static std::vector<Input> original;
           static bool analyzing = false, restart = false, died = false, survived = false;
           static size_t target = 0;
           static int offset = 0, dir = 0, size = 1;
 
           // Moves one press, and its release, by `offset` frames.
           static bool makeTrial() {
-              macro = base;
-              auto press = base[target];
+              macro = original;
+              auto press = original[target];
               long at = static_cast<long>(press.frame) + offset;
               if (at < 0) return false;
               for (size_t i = target; i < macro.size(); i++) {
@@ -102,8 +102,8 @@ jobs:
 
           static void finishAnalysis(char const* message) {
               analyzing = playing = restart = died = survived = false;
-              macro = base;
-              std::ofstream out(Mod::get()->getSaveDir() / (std::to_string(PlayLayer::get()->m_level->m_levelID.value()) + ".fw"));
+              macro = original;
+              std::ofstream out((Mod::get()->getSaveDir() / (std::to_string(PlayLayer::get()->m_level->m_levelID.value()) + ".fw")).native());
               for (auto& [frame, window] : windows) out << frame << ' ' << window << '\n';
               say(message);
           }
@@ -121,9 +121,9 @@ jobs:
                   dir = 1;
                   offset = 1;
               } else {
-                  windows.push_back({base[target].frame, size});
-                  do target++; while (target < base.size() && !base[target].down);
-                  if (target == base.size()) return finishAnalysis("Frame windows done");
+                  windows.push_back({original[target].frame, size});
+                  do target++; while (target < original.size() && !original[target].down);
+                  if (target == original.size()) return finishAnalysis("Frame windows done");
                   offset = 0;
                   dir = 0;
                   size = 1;
@@ -158,19 +158,19 @@ jobs:
           class $modify(GBPlayLayer, PlayLayer) {
               struct Fields { CCLabelBMFont* label = nullptr; CCLabelBMFont* rows[7] = {}; };
 
-              bool init(GJGameLevel* level, bool useReplay, bool dontCreate) {
+              bool init(GJGameLevel* level, bool dontCreateObjects) {
                   macro.clear();
                   next = 0;
                   recording = playing = false;
                   analyzing = restart = died = survived = false;
-                  if (!PlayLayer::init(level, useReplay, dontCreate)) return false;
+                  if (!PlayLayer::init(level, dontCreateObjects)) return false;
                   auto label = CCLabelBMFont::create("Frame 0", "bigFont.fnt");
                   label->setScale(0.35f);
                   label->setAnchorPoint({0.f, 1.f});
                   label->setPosition({5.f, CCDirector::get()->getWinSize().height - 5.f});
                   this->addChild(label, 1000);
                   m_fields->label = label;
-              std::ifstream file(Mod::get()->getSaveDir() / (std::to_string(level->m_levelID.value()) + ".fw"));
+              std::ifstream file((Mod::get()->getSaveDir() / (std::to_string(level->m_levelID.value()) + ".fw")).native());
               std::stringstream buffer;
               buffer << file.rdbuf();
               readWindows(buffer.str());
@@ -213,7 +213,7 @@ jobs:
                               next = 0;
                           } else nextTrial(false);
                       } else if (died) nextTrial(false);
-                      else if (survived || frameNow(this) > base[target].frame + 240) nextTrial(true);
+                      else if (survived || frameNow(this) > original[target].frame + 240) nextTrial(true);
                   }
                   auto text = fmt::format("Frame {}{}", frameNow(this),
                       recording ? " REC" : analyzing ? " ANALYZING" : playing ? " PLAY" : "");
@@ -291,13 +291,13 @@ jobs:
                       say(playing ? "Playback (practice mode): restart the level" : "Playback stopped");
                   });
                   add("Save", 0.f, [] {
-                      std::ofstream out(macroPath());
+                      std::ofstream out(macroPath().native());
                       for (auto& i : macro)
                           out << i.frame << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
                       say(out ? "Macro saved" : "Save failed");
                   });
                   add("Load", -30.f, [] {
-                      std::ifstream in(macroPath());
+                      std::ifstream in(macroPath().native());
                       if (!in) return say("No saved macro");
                       macro.clear();
                       next = 0;
@@ -312,10 +312,10 @@ jobs:
                   add("Analyze", -90.f, [] {
                       if (!PlayLayer::get()->m_isPracticeMode || macro.empty())
                           return say("Use practice mode with a macro loaded");
-                      base = macro;
+                      original = macro;
                       target = 0;
-                      while (target < base.size() && !base[target].down) target++;
-                      if (target == base.size()) return say("Macro has no presses");
+                      while (target < original.size() && !original[target].down) target++;
+                      if (target == original.size()) return say("Macro has no presses");
                       windows.clear();
                       offset = 0;
                       dir = 0;
