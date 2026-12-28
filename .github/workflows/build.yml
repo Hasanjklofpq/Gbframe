@@ -47,6 +47,7 @@ jobs:
           #include <Geode/modify/MenuLayer.hpp>
           #include <Geode/modify/CCScheduler.hpp>
           #include <algorithm>
+          #include <filesystem>
           #include <fstream>
           #include <sstream>
           using namespace geode::prelude;
@@ -71,9 +72,11 @@ jobs:
               while (in >> frame >> size) windows.push_back({frame, size});
           }
           static unsigned frameNow(GJBaseGameLayer* l) { return l->m_gameState.m_currentProgress; }
+          static int slot = 1;
           static auto macroPath() {
               int id = PlayLayer::get()->m_level->m_levelID.value();
-              return Mod::get()->getSaveDir() / (std::to_string(id) + ".gbm");
+              auto suffix = slot == 1 ? std::string() : "_" + std::to_string(slot);
+              return Mod::get()->getSaveDir() / (std::to_string(id) + suffix + ".gbm");
           }
           static void say(char const* text) { Notification::create(text)->show(); }
 
@@ -265,6 +268,125 @@ jobs:
               }
           };
 
+          class MacroPopup : public Popup {
+              CCLabelBMFont* m_info = nullptr;
+              CCMenuItemSpriteExtra* m_slots[5] = {};
+
+              void button(char const* name, float x, float y, void (MacroPopup::*action)()) {
+                  auto sprite = ButtonSprite::create(name);
+                  sprite->setScale(0.65f);
+                  auto item = CCMenuItemExt::createSpriteExtra(sprite, [this, action](auto) { (this->*action)(); });
+                  item->setPosition({x, y});
+                  m_buttonMenu->addChild(item);
+              }
+
+              void refresh() {
+                  std::ifstream in(macroPath().native());
+                  int count = 0;
+                  std::string line;
+                  while (std::getline(in, line)) count++;
+                  auto text = fmt::format("Slot {}: {} saved, {} loaded", slot, count, macro.size());
+                  m_info->setString(text.c_str());
+                  for (int i = 0; i < 5; i++)
+                      m_slots[i]->setColor(i + 1 == slot ? ccColor3B{255, 255, 255} : ccColor3B{110, 110, 110});
+              }
+
+              void save() {
+                  if (macro.empty()) return say("Nothing to save");
+                  std::ofstream out(macroPath().native());
+                  for (auto& i : macro)
+                      out << i.frame << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
+                  out.close();
+                  say(out ? "Macro saved" : "Save failed");
+                  refresh();
+              }
+
+              void load() {
+                  std::ifstream in(macroPath().native());
+                  if (!in) return say("This slot is empty");
+                  macro.clear();
+                  next = 0;
+                  recording = false;
+                  Input i;
+                  while (in >> i.frame >> i.button >> i.down >> i.p1) macro.push_back(i);
+                  say("Macro loaded");
+                  refresh();
+              }
+
+              void erase() {
+                  createQuickPopup("Delete", "Delete the macro in this slot?", "Cancel", "Delete",
+                      [self = Ref(this)](auto, bool yes) {
+                          if (!yes) return;
+                          std::error_code error;
+                          std::filesystem::remove(macroPath().native(), error);
+                          self->refresh();
+                      });
+              }
+
+              void record() {
+                  recording = !recording;
+                  playing = false;
+                  if (recording) macro.clear();
+                  say(recording ? "Recording: restart the level" : "Recording stopped");
+                  refresh();
+              }
+
+              void play() {
+                  playing = !playing;
+                  recording = false;
+                  say(playing ? "Playback (practice mode): restart the level" : "Playback stopped");
+              }
+
+              void view() {
+                  std::string text = fmt::format("**{} inputs**\n\n", macro.size());
+                  for (size_t i = 0; i < macro.size() && i < 200; i++) {
+                      auto& in = macro[i];
+                      text += fmt::format("- Frame {}: {} {} (player {})\n", in.frame,
+                          in.button == 1 ? "jump" : in.button == 2 ? "left" : "right",
+                          in.down ? "press" : "release", in.p1 ? 1 : 2);
+                  }
+                  if (macro.size() > 200) text += "\nOnly the first 200 are shown.";
+                  MDPopup::create("Loaded macro", text, "OK")->show();
+              }
+
+              bool init() {
+                  if (!Popup::init(360.f, 260.f)) return false;
+                  this->setTitle("GB Macros");
+                  for (int i = 0; i < 5; i++) {
+                      auto sprite = ButtonSprite::create(std::to_string(i + 1).c_str());
+                      m_slots[i] = CCMenuItemExt::createSpriteExtra(sprite, [this, i](auto) {
+                          slot = i + 1;
+                          refresh();
+                      });
+                      m_slots[i]->setPosition({60.f + i * 60.f, 190.f});
+                      m_buttonMenu->addChild(m_slots[i]);
+                  }
+                  m_info = CCLabelBMFont::create("", "bigFont.fnt");
+                  m_info->setScale(0.4f);
+                  m_info->setPosition({180.f, 145.f});
+                  m_mainLayer->addChild(m_info);
+                  button("Save", 75.f, 100.f, &MacroPopup::save);
+                  button("Load", 180.f, 100.f, &MacroPopup::load);
+                  button("Delete", 285.f, 100.f, &MacroPopup::erase);
+                  button("Record", 75.f, 50.f, &MacroPopup::record);
+                  button("Play", 180.f, 50.f, &MacroPopup::play);
+                  button("View", 285.f, 50.f, &MacroPopup::view);
+                  refresh();
+                  return true;
+              }
+
+          public:
+              static MacroPopup* create() {
+                  auto popup = new MacroPopup();
+                  if (popup->init()) {
+                      popup->autorelease();
+                      return popup;
+                  }
+                  delete popup;
+                  return nullptr;
+              }
+          };
+
           class $modify(PauseLayer) {
               void customSetup() {
                   PauseLayer::customSetup();
@@ -279,37 +401,15 @@ jobs:
                       menu->addChild(button);
                   };
 
-                  add("Record", 60.f, [] {
-                      recording = !recording;
-                      playing = false;
-                      if (recording) macro.clear();
-                      say(recording ? "Recording: restart the level" : "Recording stopped");
+                  add("Macros", 30.f, [] {
+                      if (analyzing) return say("Wait for the analysis to finish");
+                      MacroPopup::create()->show();
                   });
-                  add("Play", 30.f, [] {
-                      playing = !playing;
-                      recording = false;
-                      say(playing ? "Playback (practice mode): restart the level" : "Playback stopped");
-                  });
-                  add("Save", 0.f, [] {
-                      std::ofstream out(macroPath().native());
-                      for (auto& i : macro)
-                          out << i.frame << ' ' << i.button << ' ' << i.down << ' ' << i.p1 << '\n';
-                      say(out ? "Macro saved" : "Save failed");
-                  });
-                  add("Load", -30.f, [] {
-                      std::ifstream in(macroPath().native());
-                      if (!in) return say("No saved macro");
-                      macro.clear();
-                      next = 0;
-                      Input i;
-                      while (in >> i.frame >> i.button >> i.down >> i.p1) macro.push_back(i);
-                      say("Macro loaded");
-                  });
-                  add("Layout", -60.f, [] {
+                  add("Layout", 0.f, [] {
                       layout = !layout;
                       say(layout ? "Layout on: reopen the level" : "Layout off: reopen the level");
                   });
-                  add("Analyze", -90.f, [] {
+                  add("Analyze", -30.f, [] {
                       if (!PlayLayer::get()->m_isPracticeMode || macro.empty())
                           return say("Use practice mode with a macro loaded");
                       original = macro;
