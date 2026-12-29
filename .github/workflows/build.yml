@@ -73,6 +73,7 @@ jobs:
           }
           static unsigned frameNow(GJBaseGameLayer* l) { return l->m_gameState.m_currentProgress; }
           static int slot = 1;
+          static int clicks = 0;
           static auto macroPath() {
               int id = PlayLayer::get()->m_level->m_levelID.value();
               auto suffix = slot == 1 ? std::string() : "_" + std::to_string(slot);
@@ -140,6 +141,7 @@ jobs:
               void handleButton(bool down, int button, bool p1) {
                   if (isPlay()) {
                       if (playing && !injecting && PlayLayer::get()->m_isPracticeMode) return;
+                      if (down && !analyzing) clicks++;
                       if (recording) macro.push_back({frameNow(this), button, down, p1});
                   }
                   GJBaseGameLayer::handleButton(down, button, p1);
@@ -159,11 +161,12 @@ jobs:
           };
 
           class $modify(GBPlayLayer, PlayLayer) {
-              struct Fields { CCLabelBMFont* label = nullptr; CCLabelBMFont* rows[7] = {}; };
+              struct Fields { CCLabelBMFont* label = nullptr; CCLabelBMFont* rows[7] = {}; CCLayerColor* screen = nullptr; CCLabelBMFont* progress = nullptr; };
 
               bool init(GJGameLevel* level, bool dontCreateObjects) {
                   macro.clear();
                   next = 0;
+                  clicks = 0;
                   recording = playing = false;
                   analyzing = restart = died = survived = false;
                   if (!PlayLayer::init(level, dontCreateObjects)) return false;
@@ -187,6 +190,16 @@ jobs:
                   this->addChild(row, 1000);
                   m_fields->rows[t] = row;
               }
+                  auto screen = CCLayerColor::create({0, 0, 0, 170});
+                  screen->setVisible(false);
+                  this->addChild(screen, 999);
+                  m_fields->screen = screen;
+                  auto progress = CCLabelBMFont::create("", "bigFont.fnt");
+                  progress->setScale(0.45f);
+                  progress->setAlignment(kCCTextAlignmentCenter);
+                  progress->setPosition({size.width * 0.35f, size.height / 2});
+                  this->addChild(progress, 1001);
+                  m_fields->progress = progress;
                   this->schedule(schedule_selector(GBPlayLayer::updateHud));
                   return true;
               }
@@ -208,6 +221,7 @@ jobs:
               }
 
               void updateHud(float) {
+                  if (analyzing && !m_isPracticeMode) finishAnalysis("Analysis stopped");
                   if (analyzing) {
                       if (restart) {
                           restart = died = survived = false;
@@ -218,16 +232,29 @@ jobs:
                       } else if (died) nextTrial(false);
                       else if (survived || frameNow(this) > original[target].frame + 240) nextTrial(true);
                   }
-                  auto text = fmt::format("Frame {}{}", frameNow(this),
-                      recording ? " REC" : analyzing ? " ANALYZING" : playing ? " PLAY" : "");
+                  auto text = fmt::format("Clicks: {}{}", clicks, recording ? " REC" : playing && !analyzing ? " PLAY" : "");
                   m_fields->label->setString(text.c_str());
-              for (int t = 0; t < 7; t++) {
-                  int count = 0;
-                  for (auto& [frame, size] : windows)
-                      if (frame <= frameNow(this) && size >= tiers[t].min && size <= tiers[t].max) count++;
-                  auto row = fmt::format("{}: {}", tiers[t].name, count);
-                  m_fields->rows[t]->setString(row.c_str());
-              }
+                  m_fields->screen->setVisible(analyzing);
+                  m_fields->progress->setVisible(analyzing);
+                  if (analyzing) {
+                      int total = 0, done = 0;
+                      for (size_t i = 0; i < original.size(); i++) {
+                          if (!original[i].down) continue;
+                          total++;
+                          if (i < target) done++;
+                      }
+                      auto status = fmt::format("COUNTING...\nClick {} of {}\nTesting {} frames\nFrame {}\nPause and tap Analyze to cancel",
+                          std::min(done + 1, total), total, offset, frameNow(this));
+                      m_fields->progress->setString(status.c_str());
+                  }
+                  for (int t = 0; t < 7; t++) {
+                      int count = 0;
+                      for (auto& [frame, window] : windows)
+                          if ((analyzing || frame <= frameNow(this)) && window >= tiers[t].min && window <= tiers[t].max) count++;
+                      auto row = fmt::format("{}: {}", tiers[t].name, count);
+                      m_fields->rows[t]->setString(row.c_str());
+                      m_fields->rows[t]->setVisible(analyzing || !windows.empty());
+                  }
               }
 
               void addObject(GameObject* object) {
@@ -239,6 +266,7 @@ jobs:
               void resetLevel() {
                   PlayLayer::resetLevel();
                   auto now = frameNow(this);
+                  clicks = 0;
                   if (recording) std::erase_if(macro, [now](Input const& i) { return i.frame >= now; });
                   next = 0;
                   while (next < macro.size() && macro[next].frame < now) next++;
@@ -410,43 +438,6 @@ jobs:
                       say(layout ? "Layout on: reopen the level" : "Layout off: reopen the level");
                   });
                   add("Analyze", -30.f, [] {
+                      if (analyzing) return finishAnalysis("Analysis cancelled");
                       if (!PlayLayer::get()->m_isPracticeMode || macro.empty())
-                          return say("Use practice mode with a macro loaded");
-                      original = macro;
-                      target = 0;
-                      while (target < original.size() && !original[target].down) target++;
-                      if (target == original.size()) return say("Macro has no presses");
-                      windows.clear();
-                      offset = 0;
-                      dir = 0;
-                      size = 1;
-                      analyzing = playing = restart = true;
-                      recording = false;
-                      say("Analyzing: resume and wait");
-                  });
-                  this->addChild(menu, 100);
-              }
-          };
-          EOF
-
-      - uses: geode-sdk/build-geode-mod@main
-        id: build
-        with:
-          target: ${{ matrix.target }}
-          combine: true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mod-${{ matrix.target }}
-          path: ${{ steps.build.outputs.build-output }}
-
-  package:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: geode-sdk/build-geode-mod/combine@main
-        id: combine
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GB-Tools
-          path: ${{ steps.combine.outputs.build-output }}
+                          retur
